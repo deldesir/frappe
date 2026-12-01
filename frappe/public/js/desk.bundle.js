@@ -55,6 +55,7 @@ import "./frappe/router.js";
 import "./frappe/subpath.js";
 import "./frappe/router_history.js";
 import "./frappe/defaults.js";
+import "./frappe/flow.js";
 import "./frappe/roles_editor.js";
 import "./frappe/module_editor.js";
 import "./frappe/microtemplate.js";

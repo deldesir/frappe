@@ -1,6 +1,7 @@
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { dialog, toast } from "frappe-ui";
 import { useDebouncedValue } from "@flow/ui-core/debounce.js";
+import { __ } from "@flow/ui-core/translate.js";
 
 import { call } from "../api/frappe.js";
 import { inPanel } from "../panel.js";
@@ -171,6 +172,7 @@ export function useRecord(props, emit) {
 		saving.value = true;
 		error.value = "";
 		try {
+			if (!(await confirmed())) return;
 			const from = doc.value.name;
 			const to = renameTo();
 			const method = isNew.value ? "frappe.client.insert" : "frappe.client.save";
@@ -179,7 +181,7 @@ export function useRecord(props, emit) {
 			if (to) page.renamed(props.spec.doctype, from, to);
 			page.changed(props.spec.doctype);
 			toast.success(
-				to ? "Renamed" : method === "frappe.client.insert" ? "Created" : "Saved"
+				to ? __("Renamed") : method === "frappe.client.insert" ? __("Created") : __("Saved")
 			);
 			emit("saved", saved);
 		} catch (err) {
@@ -187,6 +189,24 @@ export function useRecord(props, emit) {
 		} finally {
 			saving.value = false;
 		}
+	}
+
+	// a spec may ask before a save with side effects
+	async function confirmed() {
+		const ask = await props.spec.confirmSave?.(doc.value, JSON.parse(original.value));
+		if (!ask) return true;
+		return new Promise((resolve) => {
+			dialog.confirm({
+				title: ask.title,
+				size: "lg",
+				message: ask.message,
+				actions: [
+					{ label: __("Cancel"), variant: "outline", onClick: () => resolve(false) },
+					{ label: ask.label, variant: "solid", onClick: () => resolve(true) },
+				],
+				onCancel: () => resolve(false),
+			});
+		});
 	}
 
 	// a saved record is named after its rename field, so changing that field renames it
@@ -219,12 +239,11 @@ export function useRecord(props, emit) {
 	}
 
 	function remove() {
+		const title = doc.value[props.spec.titleField] || doc.value.name;
 		dialog.danger({
-			title: `Delete this ${props.spec.singular}?`,
+			title: __("Delete this {0}?", [props.spec.singular]),
 			size: "lg",
-			message: `“${
-				doc.value[props.spec.titleField] || doc.value.name
-			}” will be permanently removed.`,
+			message: __("“{0}” will be permanently removed.", [title]),
 			onConfirm: async ({ close }) => {
 				try {
 					await call("frappe.client.delete", {
@@ -232,7 +251,7 @@ export function useRecord(props, emit) {
 						name: doc.value.name,
 					});
 					page.changed(props.spec.doctype);
-					toast.success("Deleted");
+					toast.success(__("Deleted"));
 					close();
 					emit("deleted");
 				} catch (err) {
@@ -255,7 +274,7 @@ export function useRecord(props, emit) {
 				args: action.args ?? {},
 			});
 			const message = result?.docs ? result.message : result;
-			toast.success(message?.message ?? action.success ?? "Done");
+			toast.success(message?.message ?? action.success ?? __("Done"));
 			await load();
 		} catch (err) {
 			error.value = err.message;
