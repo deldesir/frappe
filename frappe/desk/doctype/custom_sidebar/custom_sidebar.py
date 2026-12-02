@@ -1,6 +1,8 @@
 # Copyright (c) 2026, Frappe Technologies and contributors
 # For license information, please see license.txt
 
+from collections import Counter
+
 import frappe
 from frappe import _
 from frappe.desk.doctype.custom_sidebar.address import (
@@ -10,10 +12,13 @@ from frappe.desk.doctype.custom_sidebar.address import (
 	lock_layer_writes,
 )
 from frappe.desk.doctype.custom_sidebar.arrangement import (
+	as_sent,
+	is_section,
 	reduce_arrangement,
 	resolve_for_viewer,
 	resolve_rows,
 )
+from frappe.desk.doctype.custom_sidebar.unseen import reduce_for_viewer
 from frappe.desk.doctype.sidebar.sidebar import is_linked, item_key, validate_item_route
 from frappe.desk.doctype.sidebar_item.sidebar_item import item_type_columns, set_item_columns
 from frappe.desk.doctype.sidebar_item_type.sidebar_item_type import offered_item_types
@@ -23,6 +28,7 @@ from frappe.desk.doctype.workspace.workspace import (
 	is_workspace_manager,
 )
 from frappe.model.document import Document
+from frappe.utils import escape_html
 
 
 class CustomSidebar(Document):
@@ -51,12 +57,38 @@ class CustomSidebar(Document):
 
 	def validate(self):
 		check_layer_keeps_its_owner(self)
+		self.check_site_layer_stays()
 		self.validate_target()
 		self.validate_unique()
 		self.validate_item_routes()
 		self.drop_private_workspaces()
 		self.anchor_the_items()
+		self.validate_one_row_per_item()
 		self.validate_added_item_types()
+
+	def check_site_layer_stays(self):
+		"""Refuse moving a site layer to another sidebar, module or user unless the caller may edit
+		the sidebar it is on.
+
+		`has_permission` reads the sidebar off the layer being saved, so an editor of one sidebar
+		could otherwise point another sidebar's layer at theirs and save it. A save that skips
+		permissions is the system's own, such as a sidebar taking over its module's layer
+		(`SidebarAddress.writable_layer`).
+		"""
+		before = self.get_doc_before_save()
+		if self.flags.ignore_permissions or not before or before.user:
+			return
+
+		stored, submitted = site_address(before), site_address(self)
+		same = (stored.shell, stored.sidebar or None) == (submitted.shell, submitted.sidebar or None)
+		# A move to a user counts too: that layer could then be moved and handed back to the site.
+		if (self.user or not same) and not stored.is_site_editor():
+			frappe.throw(
+				_("You need the {0} role to move this sidebar's layer for everyone.").format(
+					" / ".join(_(role) for role in stored.editor_roles)
+				),
+				frappe.PermissionError,
+			)
 
 	def validate_target(self):
 		"""Check what the layer arranges in the model rather than in the endpoints, since
@@ -168,16 +200,14 @@ class CustomSidebar(Document):
 			"sidebar_items",
 			[row for row in self.sidebar_items if row.added or is_linked(row) or row.key],
 		)
-		keyed = [row for row in self.sidebar_items if row.key and "|" not in row.key]
-		fixed = self.fixed_keys() if keyed else set()
+		fixed = self.fixed_keys_named_by(self.sidebar_items)
 		for row in self.sidebar_items:
-			if not row.key:
-				continue
-			if is_linked(row) and (row.added or row.key not in fixed):
-				row.key = None
-			elif row.added and row.key in fixed:
-				# An added section is its own item, never a shipped one.
-				row.key = None
+			row.key = kept_key(row, fixed)
+
+	def fixed_keys_named_by(self, rows: list) -> set[str]:
+		"""`fixed_keys`, asked only when a row holds a key that could be one."""
+		keyed = [row for row in rows if row.get("key") and "|" not in row.get("key")]
+		return self.fixed_keys() if keyed else set()
 
 	def fixed_keys(self) -> set[str]:
 		"""The fixed keys the sidebars this layer arranges give their rows."""
@@ -192,6 +222,20 @@ class CustomSidebar(Document):
 				filters={"parenttype": "Sidebar", "parent": ["in", sidebars or [""]], "key": ["is", "set"]},
 				pluck="key",
 			)
+		)
+
+	def validate_one_row_per_item(self):
+		"""Every write to a layer, not only the editor's save (`refuse_duplicate_items`).
+
+		The rows it replaces are the stored ones, or the module layer's for a sidebar's first layer
+		copied from it (`SidebarAddress.writable_layer`). They are read with the keys a save leaves
+		them (`kept_key`), as the rows being saved now are.
+		"""
+		before = self.get_doc_before_save()
+		rows = before.sidebar_items if before else self.flags.copied_rows or []
+		fixed = self.fixed_keys_named_by(rows)
+		refuse_duplicate_items(
+			self.sidebar_items, [{**row.as_dict(), "key": kept_key(row, fixed)} for row in rows]
 		)
 
 	def validate_added_item_types(self):
@@ -240,6 +284,16 @@ class CustomSidebar(Document):
 			frappe.cache.hdel("bootinfo", self.user)
 		else:
 			frappe.cache.delete_key("bootinfo")
+
+
+def kept_key(row, fixed: set[str]) -> str | None:
+	"""The key a stored row keeps (`CustomSidebar.anchor_the_items`)."""
+	if is_linked(row) and (row.added or row.key not in fixed):
+		return None
+	if row.added and row.key in fixed:
+		# An added section is its own item, never a shipped one.
+		return None
+	return row.key
 
 
 def get_customization(module: str, user: str | None) -> "CustomSidebar | None":
@@ -444,7 +498,12 @@ def get_sidebar_layer(layer: str = "user", sidebar: str | None = None, module: s
 	site's: a save sends them back, and is refused when either layer was saved in between.
 	"""
 	address = SidebarAddress.of(sidebar, module)
-	user = layer_user(address, layer)
+	return layer_state(address, layer_user(address, layer))
+
+
+def layer_state(address: SidebarAddress, user: str | None) -> dict:
+	"""What an editor of one layer opens on (`get_sidebar_layer`), for a caller that has checked who
+	may edit it."""
 	state = {
 		"items": arrangement_of(address, user),
 		"below": arrangement_of(address, user, include_own=False),
@@ -456,6 +515,40 @@ def get_sidebar_layer(layer: str = "user", sidebar: str | None = None, module: s
 		state["site_modified"] = address.stamp(None)
 
 	return state
+
+
+def get_resolved_sidebar_items(sidebar: str) -> list[dict]:
+	"""Return a sidebar's rows as they render for the session user, in order.
+
+	For an app that draws a sidebar of its own. The site's layer and the user's are applied, rows
+	the user may not see are left out, and so are hidden rows and the rows of a hidden section. A
+	section is a Section Break row followed by its rows with `child` 1.
+
+	Permission is the session user's, so there is no `user` argument. A section whose rows the user
+	may not see is still returned, as desk's boot returns it. Desk's boot resolves its module
+	sidebars itself (`sidebar.resolve_sidebar`), which adds a user's private pages and keeps the
+	rows of a hidden section.
+
+	Not cached: a handful of queries and a permission check per row, so read it once per page
+	load, not on every request.
+	"""
+	address = SidebarAddress.of(sidebar)
+	user = frappe.session.user
+	resolved, hidden, _perm_ctx = resolved_for(address, user, address.layers(user))
+	return without_hidden_sections(resolved, hidden)
+
+
+def without_hidden_sections(resolved: list[dict], hidden: dict[str, bool]) -> list[dict]:
+	"""The rows that render: `without_hidden`'s list, without the rows of a hidden section too."""
+	shown = []
+	section_hidden = False
+	for item in resolved:
+		if is_section(item):
+			section_hidden = hidden.get(item_key(item), False)
+		if not (item.get("child") and section_hidden):
+			shown.append(item)
+
+	return without_hidden(shown, hidden)[0]
 
 
 @frappe.whitelist()
@@ -603,6 +696,66 @@ def save_layer(
 	modified: str | None = None,
 	site_modified: str | None = None,
 ) -> dict:
+	"""Store one layer of `address` (`write_layer`) and return the desk state it invalidates."""
+	write_layer(
+		address,
+		user,
+		items,
+		label=label,
+		header_icon=header_icon,
+		modified=modified,
+		site_modified=site_modified,
+	)
+	return module_payload()
+
+
+def save_sidebar_layer(
+	sidebar: str,
+	layer: str,
+	items: list[dict] | None,
+	*,
+	label: str | None = None,
+	header_icon: str | None = None,
+	modified: str | None = None,
+	site_modified: str | None = None,
+) -> dict:
+	"""Save one layer of one sidebar and return the layer as `get_sidebar_layer` reads it.
+
+	For an app that draws a sidebar of its own. It takes what the desk endpoints take
+	(`save_sidebar_customization`, `save_site_sidebar`) and checks the same: who may edit the site
+	layer, a stale `modified` / `site_modified`, and two rows for one item. It does not build the
+	desk's module payload, which those endpoints return.
+
+	A guest has no layer of their own: the desk endpoints are closed to guests, and a wrapper that
+	is not must not let one visitor change the sidebar of every other.
+	"""
+	if layer == "user" and frappe.session.user == "Guest":
+		frappe.throw(_("Log in to customize this sidebar."), frappe.PermissionError)
+
+	address = SidebarAddress.of(sidebar)
+	user = layer_user(address, layer)
+	write_layer(
+		address,
+		user,
+		items,
+		label=label,
+		header_icon=header_icon,
+		modified=modified,
+		site_modified=site_modified,
+	)
+	return layer_state(address, user)
+
+
+def write_layer(
+	address: SidebarAddress,
+	user: str | None,
+	items: list | str | None,
+	*,
+	label: str | None = None,
+	header_icon: str | None = None,
+	modified: str | None = None,
+	site_modified: str | None = None,
+) -> None:
 	"""Store one layer of `address`: its header, and the arrangement `items` reduces to."""
 	doc = address.writable_layer(user)
 	address.check_not_stale(user, modified, site_modified)
@@ -613,14 +766,13 @@ def save_layer(
 		doc.header_icon = header_icon
 
 	if items is not None:
-		below, hidden, _perm_ctx = resolved_for(address, user, address.layers_below(user))
-		doc.set("sidebar_items", reduce_arrangement(below, hidden, sent_rows(items)))
+		doc.set("sidebar_items", reduced_layer(address, user, doc, sent_rows(items)))
 
 	# ignore_permissions: a user arranging their own sidebar does not need write access to this
 	# doctype. Only their own layer is touched, and the arrangement is re-filtered by permissions
 	# on every boot whatever is stored here. The savepoint lets the refusal below, and a caller that
 	# catches it, still query: Postgres aborts the transaction on a failed statement.
-	savepoint = "save_sidebar_layer"
+	savepoint = "write_sidebar_layer"
 	frappe.db.savepoint(savepoint)
 	try:
 		doc.save(ignore_permissions=True)
@@ -635,7 +787,61 @@ def save_layer(
 		)
 	frappe.db.release_savepoint(savepoint)
 
-	return module_payload()
+
+def reduced_layer(
+	address: SidebarAddress, user: str | None, doc: CustomSidebar, sent: list[dict]
+) -> list[dict]:
+	"""The rows a save of `sent` stores in `doc`, the layer `user` edits.
+
+	A user's editor shows only what they may read, so their save also keeps what their stored layer
+	says about the rest (`unseen.reduce_for_viewer`). The site's editor shows everything.
+	"""
+	from frappe.desk.doctype.sidebar.sidebar import PRIVATE_MODULE, filter_sidebar_items
+
+	below_layers = address.layers_below(user)
+	below, hidden, perm_ctx = resolved_for(address, user, below_layers)
+	# Before the reduction, which folds two rows for one item into one. Read as the reduction reads
+	# them: an added linked row is named by its columns, whatever key it was sent with.
+	refuse_duplicate_items([as_sent(row) for row in sent], below)
+	if not user or not doc.sidebar_items:
+		return reduce_arrangement(below, hidden, sent)
+
+	shown = resolved_for(address, user, [*below_layers, doc])[0]
+	rows = [] if address.module == PRIVATE_MODULE else address.base_rows
+	return reduce_for_viewer(
+		below,
+		hidden,
+		sent,
+		seen={item_key(item) for item in shown},
+		base=filter_sidebar_items(rows, perm_ctx, check_permission=False),
+		levels=[layer.sidebar_items for layer in below_layers],
+		stored=doc.sidebar_items,
+	)
+
+
+def refuse_duplicate_items(rows: list, before: list) -> None:
+	"""Refuse rows that name one item (`item_key`) more often than `before` does.
+
+	The merge keeps one row per item and drops the rest without a word, so the same DocType added
+	twice, or two sections with one label, would lose one of them. What `before` already holds more
+	than once still saves: a layer stored before this check, or a sidebar its app ships that way.
+
+	Not while installing or migrating: a refusal there would stop an upgrade, with nobody to read it.
+	"""
+	if frappe.flags.in_patch or frappe.flags.in_migrate or frappe.flags.in_install:
+		return
+
+	allowed = Counter(item_key(row) for row in before)
+	counts = Counter(item_key(row) for row in rows)
+	for row in rows:
+		key = item_key(row)
+		if counts[key] > max(allowed[key], 1):
+			frappe.throw(
+				_("{0} is on this sidebar more than once. Remove one of them and save again.").format(
+					frappe.bold(escape_html(row.get("label") or row.get("link_to") or row.get("url") or key))
+				),
+				title=_("Item Already on the Sidebar"),
+			)
 
 
 def sent_rows(items: list | str) -> list[dict]:
@@ -993,9 +1199,14 @@ def has_permission(doc, ptype="read", user=None, debug=False):
 	if not doc.user:
 		# The site layer, by the same rule as the endpoints: the sidebar's editor roles, which
 		# are Workspace Manager unless its app names others.
-		return SidebarAddress(doc.sidebar or doc.module, doc.module, doc.sidebar).is_site_editor(user)
+		return site_address(doc).is_site_editor(user)
 
 	return user == "Administrator" or is_workspace_manager(user) or doc.user == user
+
+
+def site_address(layer) -> SidebarAddress:
+	"""The sidebar a layer arranges, as far as who edits its site layer goes."""
+	return SidebarAddress(layer.sidebar or layer.module, layer.module, layer.sidebar)
 
 
 def get_permission_query_conditions(user=None):
