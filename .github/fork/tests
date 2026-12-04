@@ -1,0 +1,5 @@
+#!/bin/sh
+# This fork's own tests, run on each merged tree by the install repository's
+# scripts/sync-forks.sh --tests, from the root of its cache clone. Node only, nothing installed.
+set -e
+node --test .github/fork/*.test.mjs
