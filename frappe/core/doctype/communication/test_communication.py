@@ -14,7 +14,7 @@ from frappe.email import relink
 from frappe.email.doctype.email_account.email_account import EmailAccount
 from frappe.email.doctype.email_queue.email_queue import EmailQueue
 from frappe.tests import IntegrationTestCase
-from frappe.utils import add_to_date, get_url_to_form, now_datetime
+from frappe.utils import add_to_date, get_mail_sender, get_url_to_form, get_user_by_email, now_datetime
 
 if TYPE_CHECKING:
 	from frappe.contacts.doctype.contact.contact import Contact
@@ -708,11 +708,14 @@ class TestCommunicationEmailMixin(IntegrationTestCase):
 		).insert(ignore_permissions=True)
 
 	def new_user(self, email, **user_data):
+		if user := get_user_by_email(email):
+			return frappe.get_doc("User", user)
+
 		user_data.setdefault("first_name", "first_name")
 		user = frappe.new_doc("User")
 		user.email = email
 		user.update(user_data)
-		user.insert(ignore_permissions=True, ignore_if_duplicate=True)
+		user.insert(ignore_permissions=True)
 		return user
 
 	def test_recipients(self):
@@ -769,6 +772,44 @@ class TestCommunicationEmailMixin(IntegrationTestCase):
 		self.assertCountEqual(to_list + cc_list, mail_receivers)
 		doc.delete()
 		comm.delete()
+
+	def make_as_administrator(self, **kwargs) -> Communication:
+		create_email_account()
+		reference = frappe.new_doc("ToDo", description="Mail as Administrator").insert(
+			ignore_permissions=True
+		)
+		name = make(
+			doctype="ToDo",
+			name=reference.name,
+			content="Test content",
+			subject="Test subject",
+			recipients="someone@example.com",
+			send_email=True,
+			**kwargs,
+		)["name"]
+		return frappe.get_doc("Communication", name)
+
+	def test_administrator_with_a_full_name_is_sent_as_its_email(self):
+		comm = self.make_as_administrator(sender="Administrator", sender_full_name="Automation")
+
+		self.assertEqual(comm.sender, frappe.db.get_value("User", "Administrator", "email"))
+		self.assertEqual(comm.sender_full_name, "Automation")
+		self.assertTrue(EmailQueue.find_one_by_filters(communication=comm.name))
+
+	def test_guest_with_a_full_name_is_sent_from_the_outgoing_account(self):
+		comm = self.make_as_administrator(sender="Guest", sender_full_name="Website")
+
+		self.assertIsNone(comm.sender)
+		self.assertEqual(comm.sender_full_name, "Website")
+		self.assertIn(
+			"<test_comm@example.com>", EmailQueue.find_one_by_filters(communication=comm.name).sender
+		)
+
+	def test_mail_a_user_sends_for_administrator_goes_as_administrator(self):
+		with self.set_user("test@example.com"):
+			comm = self.make_as_administrator(sender=get_mail_sender("Administrator"))
+
+		self.assertEqual(comm.sender, frappe.db.get_value("User", "Administrator", "email"))
 
 	def new_inbound_communication(self, assignee, in_reply_to=None) -> Communication:
 		reference = frappe.new_doc("ToDo", description="Inbound mail").insert(ignore_permissions=True)

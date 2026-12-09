@@ -420,8 +420,6 @@ after_migrate = [
 	"frappe.flow.daemon.lifecycle.after_migrate",
 ]
 
-otp_methods = ["OTP App", "Email", "SMS"]
-
 user_data_fields = [
 	{"doctype": "Access Log", "strict": True},
 	{"doctype": "Activity Log", "strict": True},
@@ -669,6 +667,7 @@ persistent_cache_keys = [
 	"rate-limit-counter-*",
 	"rl:*",
 	"concurrency:*",
+	"2fa_used_totp:*",
 	"pulse-client:*",
 ]
 
