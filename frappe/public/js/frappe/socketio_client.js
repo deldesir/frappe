@@ -141,7 +141,9 @@ class RealTimeClient {
 			}
 			host = host + ":" + port;
 		}
-		return host;
+		// the namespace is the site, as the realtime server expects: it authenticates, joins rooms and
+		// emits on /<site> only. The proxy prefix belongs to the transport path (socket_path above), not here.
+		return host + `/${frappe.boot.sitename}`;
 	}
 
 	subscribe(task_id, opts) {
