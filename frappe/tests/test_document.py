@@ -65,7 +65,7 @@ class TestDocument(IntegrationTestCase):
 		d = frappe.get_doc("DocType", "User")
 		self.assertEqual(d.doctype, "DocType")
 		self.assertEqual(d.name, "User")
-		self.assertEqual(d.allow_rename, 1)
+		self.assertEqual(d.allow_rename, 0)
 		self.assertTrue(isinstance(d.fields, list))
 		self.assertTrue(isinstance(d.permissions, list))
 		self.assertTrue(filter(lambda d: d.fieldname == "email", d.fields))
@@ -350,6 +350,19 @@ class TestDocument(IntegrationTestCase):
 
 		d.append("roles", {"role": ("Guest", "Administrator")})
 		self.assertRaises(AssertionError, d._validate_links)
+
+	def test_fields_to_fetch_from_meta_cache(self):
+		meta = frappe.get_meta("User Email")
+
+		fields = meta.get_fields_to_fetch("email_account")
+		self.assertEqual(
+			[df.fieldname for df in fields], ["email_id", "awaiting_password", "enable_outgoing"]
+		)
+		self.assertEqual(meta.get_fields_to_fetch("used_oauth"), [])
+		self.assertEqual(meta.get_fields_to_fetch(), fields)
+
+		fields.clear()
+		self.assertEqual(len(meta.get_fields_to_fetch("email_account")), 3)
 
 	def test_validate(self):
 		d = self.test_insert()
