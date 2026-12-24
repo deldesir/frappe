@@ -13,11 +13,11 @@ import frappe
 from frappe import _, bold, is_whitelisted
 from frappe.app_state import get_disabled_modules
 from frappe.database.schema import SPECIAL_CHAR_PATTERN
+from frappe.handler import is_valid_http_method
 from frappe.model import get_permitted_fields
 from frappe.model.qb_query import get_order_by
 from frappe.permissions import has_permission
 from frappe.utils import cint, cstr, escape_html, sbool, unique
-from frappe.utils.caching import http_cache
 from frappe.utils.data import make_filter_tuple
 
 PAGE_LENGTH_FOR_LINK_VALIDATION = 25_000
@@ -61,8 +61,7 @@ class LinkSearchResults(TypedDict):
 
 
 # this is called by the Link Field
-@frappe.whitelist(methods=["GET", "POST"])
-@http_cache(max_age=60, stale_while_revalidate=5 * 60)
+@frappe.whitelist(methods=["GET", "POST"], allow_website_user=True)
 def search_link(
 	doctype: str,
 	txt: str,
@@ -225,7 +224,9 @@ def search_widget(
 			frappe.flags.ignore_user_permissions_for_doctype = doctype
 
 		try:
-			is_whitelisted(frappe.get_attr(query))
+			query_fn = frappe.get_attr(query)
+			is_whitelisted(query_fn)
+			is_valid_http_method(query_fn)
 			# guarded by is_whitelisted above
 			# nosemgrep: frappe-semgrep-rules.rules.security.frappe-codeinjection-eval
 			values = frappe.call(
@@ -241,6 +242,8 @@ def search_widget(
 				ignore_user_permissions=ignore_user_permissions,
 				link_fieldname=link_fieldname,
 			)
+		except frappe.WebsiteUserNotAllowedError:
+			raise
 		except (frappe.PermissionError, frappe.AppNotInstalledError, ImportError):
 			if frappe.local.conf.developer_mode:
 				raise
@@ -743,7 +746,7 @@ def _normalize_awesomebar_result(item) -> dict | None:
 	return result
 
 
-@frappe.whitelist(methods=["GET", "POST"])
+@frappe.whitelist(methods=["GET", "POST"], allow_website_user=True)
 def get_link_title(doctype: str, docname: str | int):
 	meta = frappe.get_meta(doctype)
 

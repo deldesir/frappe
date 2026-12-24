@@ -8,7 +8,7 @@
 			@update:model-value="select"
 			:tabs="visibleTabs"
 			:class="[
-				!hasTabs ? `[&_[role='tablist']]:hidden` : '',
+				hasTabs ? TAB_STRIP : `[&_[role='tablist']]:hidden`,
 				`[&_[role='tabpanel']]:overflow-visible !overflow-visible`,
 			]"
 		>
@@ -48,9 +48,9 @@ import FormLayoutTabs from "./FormLayoutTabs.vue";
 import { useFieldTypes } from "./useFieldTypes";
 import { applyTabOverride, resolveLayout } from "./resolveLayout";
 import { identifyTabs, tabStripLabel } from "./tabIdentity";
-import { NO_VALUE } from "./newRowValues";
+import { NO_VALUE, layoutFields } from "./newRowValues";
 import { translate } from "../../utils/translate";
-import { FieldErrorsKey, markedFieldnames } from "../Fields/types";
+import { FieldErrorsKey, FieldLabelKey, markedFieldnames } from "../Fields/types";
 import {
 	AutofocusKey,
 	CommitKey,
@@ -225,12 +225,23 @@ function update(fieldname: string, value: any) {
 	doc.value[fieldname] = value;
 }
 
+const TAB_STRIP =
+	"[&_[role='tablist']]:min-h-10 [&_[role='tablist']]:px-3 sm:[&_[role='tablist']]:px-5";
+
 const { resolve } = useFieldTypes();
 
 // Asserted, not consumed: commits travel from each field straight to whoever
 // owns them, on their own channel rather than through this component.
 warnMissingCommit("FormLayout", inject(CommitKey, null));
 
+// A row's dialog leaves the parent's fields to the provider above.
+const outerLabel = inject(FieldLabelKey, null);
+function labelOf(fieldname: string) {
+	const field = layoutFields(props.layout).find((f) => f.fieldname === fieldname);
+	return field?.label ?? outerLabel?.(fieldname);
+}
+
+provide(FieldLabelKey, labelOf);
 provide(DocKey, doc);
 provide(UpdateKey, update);
 provide(ResolveFieldKey, resolve);

@@ -534,7 +534,7 @@
    "permlevel": 1
   },
   {
-   "description": "Restrict user from this IP address only. Multiple IP addresses can be added by separating with commas. Also accepts partial IP addresses like (111.111.111)",
+   "description": "Allow this user to log in only from these networks, in CIDR notation. Separate multiple networks with commas, e.g. 10.0.0.0/24, 203.0.113.7/32, 2001:db8::/32. A single address is saved as /32 (IPv4) or /128 (IPv6).",
    "fieldname": "restrict_ip",
    "fieldtype": "Small Text",
    "label": "Restrict IP",
@@ -546,7 +546,8 @@
    "description": "If enabled,  user can login from any IP Address using Two Factor Auth, this can also be set for all users in System Settings",
    "fieldname": "bypass_restrict_ip_check_if_2fa_enabled",
    "fieldtype": "Check",
-   "label": "Bypass Restricted IP Address Check If Two Factor Auth Enabled"
+   "label": "Bypass Restricted IP Address Check If Two Factor Auth Enabled",
+   "permlevel": 1
   },
   {
    "fieldname": "column_break1",
@@ -950,7 +951,7 @@
   }
  ],
  "make_attachments_public": 1,
- "modified": "2026-12-07 01:08:25.881749",
+ "modified": "2026-12-23 13:49:56.754553",
  "modified_by": "Administrator",
  "module": "Core",
  "name": "User",
